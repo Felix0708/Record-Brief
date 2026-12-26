@@ -5,6 +5,7 @@
 !/README.md
 !/requirements.txt
 !/menu_app.py
+!/speech.py
 !/audio_capture.py
 !/capture_audio.swift
 !/test_recording.py

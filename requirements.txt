@@ -5,3 +5,5 @@ sounddevice==0.5.6
 soundfile==0.14.0
 numpy==2.5.3
 pyobjc-framework-Cocoa==12.2.2
+mlx-audio==0.6.10; platform_machine == "arm64" and sys_platform == "darwin"
+mlx==0.32.5; platform_machine == "arm64" and sys_platform == "darwin"

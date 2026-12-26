@@ -45,7 +45,7 @@ PY
     echo "   ✅ Record-Brief.app 생성 완료!"
 fi
 
-echo "4/4. AI 엔진(Codex / Antigravity) 상태 확인..."
+echo "4/4. AI 엔진(Codex / Antigravity / Claude Code) 상태 확인..."
 export PATH="$HOME/.local/bin:$HOME/.gemini/antigravity/bin:/opt/homebrew/bin:$PATH"
 for NODE_BIN in "$HOME"/.nvm/versions/node/*/bin; do
     [ ! -d "$NODE_BIN" ] || export PATH="$NODE_BIN:$PATH"
@@ -61,6 +61,12 @@ if command -v agy &> /dev/null; then
     echo "   🟢 Google Antigravity CLI 발견됨"
 else
     echo "   ⚪ Antigravity CLI 미설치"
+fi
+
+if command -v claude &> /dev/null; then
+    echo "   🟢 Claude Code CLI 발견됨"
+else
+    echo "   ⚪ Claude Code CLI 미설치"
 fi
 
 echo "=========================================================="
