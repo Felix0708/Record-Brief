@@ -49,6 +49,7 @@ BASE_DIR = Path(__file__).resolve().parent
 OUTPUTS_DIR = BASE_DIR / "outputs"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 PLIST_FILE = Path.home() / "Library" / "LaunchAgents" / "com.recordbrief.menubar.plist"
+SETTINGS_FILE = BASE_DIR / "settings.json"
 
 
 ICON_TEMPLATE_PATH = str(BASE_DIR / "assets" / "iconTemplate@2x.png")
@@ -86,6 +87,36 @@ def get_cli_env() -> Dict[str, str]:
     return env
 
 AI_NAMES = {"agy": "Google Antigravity (AGY)", "codex": "OpenAI Codex", "claude": "Claude Code"}
+
+
+def load_settings(path: Path = SETTINGS_FILE) -> Dict[str, object]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    allowed = {
+        "selected_engine": lambda v: v in (*AI_NAMES, "local"),
+        "selected_model": lambda v: isinstance(v, str),
+        "reasoning_effort": lambda v: v in ("high", "medium", "low"),
+        "whisper_size": lambda v: v in speech.ENGINES,
+        "language": lambda v: v in speech.LANGUAGES,
+        "meeting_mode": lambda v: v in ("mixed", "mic"),
+        "summary_style": lambda v: v in ("standard", "brief", "deep"),
+        "auto_copy_clipboard": lambda v: isinstance(v, bool),
+        "selected_device_name": lambda v: isinstance(v, str) and bool(v.strip()),
+    }
+    return {k: raw[k] for k, check in allowed.items() if k in raw and check(raw[k])}
+
+
+def save_settings(data: Dict[str, object], path: Path = SETTINGS_FILE) -> None:
+    try:
+        pending = path.with_suffix(".pending")
+        pending.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        pending.replace(path)
+    except OSError:
+        pass
 
 
 def cli_info(engine):
@@ -523,6 +554,8 @@ class RecordBriefApp(rumps.App):
         
         self.selected_device_index = None
         self.selected_device_name = "MacBook Pro 마이크"
+        for key, value in load_settings().items():
+            setattr(self, key, value)
 
         # 1. 헤더 상태 및 프로필
         self.status_item = rumps.MenuItem("상태: 🟢 대기 중")
@@ -533,10 +566,13 @@ class RecordBriefApp(rumps.App):
         self.process_audio_file_item = rumps.MenuItem("📂 기존 오디오 파일로 회의록 생성...", callback=self.on_process_existing_file)
 
         # 3. [환경 설정 1] 회의 모드 서브메뉴
-        self.menu_meeting_mode = rumps.MenuItem("🎧 회의 모드: 온라인 회의")
+        self.menu_meeting_mode = rumps.MenuItem(
+            "🎧 회의 모드: 온라인 회의" if self.meeting_mode == "mixed" else "🎙️ 회의 모드: 대면 회의"
+        )
         self.mode_online_item = rumps.MenuItem("🎧 온라인 회의 (마이크 + 상대방 소리)", callback=self.on_select_meeting_mode)
         self.mode_mic_item = rumps.MenuItem("🎙️ 대면 회의 (회의실 마이크 단독)", callback=self.on_select_meeting_mode)
-        self.mode_online_item.state = True
+        self.mode_online_item.state = self.meeting_mode == "mixed"
+        self.mode_mic_item.state = self.meeting_mode == "mic"
         self.menu_meeting_mode.update([self.mode_online_item, self.mode_mic_item])
 
         # 4. [환경 설정 2] 마이크 입력 장치 서브메뉴
@@ -545,17 +581,21 @@ class RecordBriefApp(rumps.App):
         self.menu_audio_device.update(self.device_items)
 
         # 5. [환경 설정 3] 회의록 요약 스타일 서브메뉴
-        self.menu_style = rumps.MenuItem("📋 회의록 요약 스타일: 표준 종합형")
+        style_labels = {"standard": "표준 종합형", "brief": "간략 브리핑형", "deep": "심층 분석형"}
+        self.menu_style = rumps.MenuItem(f"📋 회의록 요약 스타일: {style_labels[self.summary_style]}")
         self.style_standard_item = rumps.MenuItem("📑 표준 종합형 (요약+안건+결정+할 일)", callback=self.on_select_style)
         self.style_brief_item = rumps.MenuItem("⚡ 간략 브리핑형 (3줄 핵심 요약+할 일)", callback=self.on_select_style)
         self.style_deep_item = rumps.MenuItem("🔍 심층 분석형 (발언 상세 기록+맥락)", callback=self.on_select_style)
-        self.style_standard_item.state = True
+        self.style_standard_item.state = self.summary_style == "standard"
+        self.style_brief_item.state = self.summary_style == "brief"
+        self.style_deep_item.state = self.summary_style == "deep"
         self.menu_style.update([self.style_standard_item, self.style_brief_item, self.style_deep_item])
 
         self.engine_menus = {key: rumps.MenuItem(name) for key, name in AI_NAMES.items()}
         self.ai_items = []
         self.local_item = rumps.MenuItem("🔒 로컬 녹취·화자 분리만", callback=self.on_select_ai)
         self.local_item.engine, self.local_item.slug = "local", ""
+        self.local_item.state = self.selected_engine == "local"
         self.ai_items.append(self.local_item)
         self.populate_models([])
 
@@ -565,8 +605,9 @@ class RecordBriefApp(rumps.App):
             rumps.MenuItem("Medium (표준 균형)", callback=self.on_select_effort),
             rumps.MenuItem("Low (초고속 요약)", callback=self.on_select_effort)
         ]
-        self.effort_items[0].state = True
-        self.menu_effort = rumps.MenuItem("⚡ AI 추론 가중치: High")
+        effort_index = {"high": 0, "medium": 1, "low": 2}[self.reasoning_effort]
+        self.effort_items[effort_index].state = True
+        self.menu_effort = rumps.MenuItem(f"⚡ AI 추론 가중치: {self.reasoning_effort.capitalize()}")
         self.menu_effort.update(self.effort_items)
 
         self.speech_menus = {}
@@ -644,16 +685,23 @@ class RecordBriefApp(rumps.App):
         try:
             devices = sd.query_devices()
             default_in = sd.default.device[0]
+            saved_match = None
+            default_match = None
             for idx, d in enumerate(devices):
                 if d.get("max_input_channels", 0) > 0:
                     name = d.get("name", f"장치 {idx}")
                     it = rumps.MenuItem(name, callback=self.on_select_audio_device)
                     it.device_index = idx
+                    if name == self.selected_device_name:
+                        saved_match = it
                     if idx == default_in:
-                        it.state = True
-                        self.selected_device_index = idx
-                        self.selected_device_name = name
+                        default_match = it
                     items.append(it)
+            chosen = saved_match or default_match
+            if chosen is not None:
+                chosen.state = True
+                self.selected_device_index = chosen.device_index
+                self.selected_device_name = chosen.title
         except Exception as e:
             print(f"오디오 디바이스 조회 실패: {e}")
             fallback = rumps.MenuItem("기본 마이크", callback=self.on_select_audio_device)
@@ -665,7 +713,11 @@ class RecordBriefApp(rumps.App):
     def build_recent_history_items(self) -> List[rumps.MenuItem]:
         items = []
         try:
-            sessions = sorted([d for d in OUTPUTS_DIR.iterdir() if d.is_dir()], reverse=True)
+            sessions = sorted(
+                [d for d in OUTPUTS_DIR.iterdir()
+                 if d.is_dir() and any((d / f).exists() for f in ("회의록.md", "녹취록.md"))],
+                reverse=True,
+            )
             for s in sessions[:5]:
                 label = f"📄 {s.name}"
                 it = rumps.MenuItem(label, callback=self.on_open_history_item)
@@ -726,6 +778,19 @@ class RecordBriefApp(rumps.App):
         self.process_audio_file_item.title = ("📂 기존 오디오 파일로 녹취 생성…" if self.selected_engine == "local"
                                               else "📂 기존 오디오 파일로 회의록 생성…")
 
+    def persist_settings(self):
+        save_settings({
+            "selected_engine": self.selected_engine,
+            "selected_model": self.selected_model,
+            "reasoning_effort": self.reasoning_effort,
+            "whisper_size": self.whisper_size,
+            "language": self.language,
+            "meeting_mode": self.meeting_mode,
+            "summary_style": self.summary_style,
+            "auto_copy_clipboard": self.auto_copy_clipboard,
+            "selected_device_name": self.selected_device_name,
+        })
+
     def on_select_meeting_mode(self, sender):
         self.mode_online_item.state = False
         self.mode_mic_item.state = False
@@ -736,6 +801,7 @@ class RecordBriefApp(rumps.App):
         else:
             self.meeting_mode = "mic"
             self.menu_meeting_mode.title = "🎙️ 회의 모드: 대면 회의"
+        self.persist_settings()
 
     def on_select_audio_device(self, sender):
         for it in self.device_items:
@@ -744,6 +810,7 @@ class RecordBriefApp(rumps.App):
         self.selected_device_index = sender.device_index
         self.selected_device_name = sender.title
         self.menu_audio_device.title = f"🎤 마이크 장치: {sender.title}"
+        self.persist_settings()
 
     def on_select_style(self, sender):
         for it in [self.style_standard_item, self.style_brief_item, self.style_deep_item]:
@@ -758,6 +825,7 @@ class RecordBriefApp(rumps.App):
         else:
             self.summary_style = "standard"
             self.menu_style.title = "📋 회의록 요약 스타일: 표준 종합형"
+        self.persist_settings()
 
     def on_select_ai(self, sender):
         model = sender.slug
@@ -771,6 +839,7 @@ class RecordBriefApp(rumps.App):
         for item in self.ai_items:
             item.state = item is sender
         self.update_profile_summary()
+        self.persist_settings()
 
     def on_select_effort(self, sender):
         for it in self.effort_items:
@@ -786,16 +855,19 @@ class RecordBriefApp(rumps.App):
             self.reasoning_effort = "low"
             self.menu_effort.title = "⚡ AI 추론 가중치: Low"
         self.update_profile_summary()
+        self.persist_settings()
 
     def on_select_speech(self, sender):
         setattr(self, sender.setting, sender.slug)
         for item in self.speech_menus[sender.setting].values():
             item.state = item is sender
         self.update_profile_summary()
+        self.persist_settings()
 
     def toggle_clipboard_copy(self, sender):
         self.auto_copy_clipboard = not sender.state
         sender.state = self.auto_copy_clipboard
+        self.persist_settings()
 
     def refresh_login_status(self, _):
         threading.Thread(target=self._run_refresh_login, daemon=True).start()
@@ -821,6 +893,12 @@ class RecordBriefApp(rumps.App):
             AppHelper.callAfter(self._update_menubar_ui, text)
         except Exception:
             self._update_menubar_ui(text)
+
+    def set_status(self, text: str):
+        try:
+            AppHelper.callAfter(setattr, self.status_item, "title", text)
+        except Exception:
+            self.status_item.title = text
 
     def _update_menubar_ui(self, text: Optional[str]):
         self.title = text
@@ -892,6 +970,9 @@ class RecordBriefApp(rumps.App):
             if self.audio_stream:
                 self.audio_stream.close()
                 self.audio_stream = None
+            if self.recording_session_dir:
+                shutil.rmtree(self.recording_session_dir, ignore_errors=True)
+                self.recording_session_dir = None
             rumps.alert("녹음 시작 오류", str(e))
             self.is_recording = False
             if self.active_background_jobs == 0:
@@ -915,9 +996,9 @@ class RecordBriefApp(rumps.App):
             time_str = f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
             self.set_menubar_title(f" {time_str}")
             if self.active_background_jobs > 0:
-                self.status_item.title = f"상태: 🔴 녹음 중 ({time_str}) [이전 회의 {self.active_background_jobs}건 AI 작성 중]"
+                self.set_status(f"상태: 🔴 녹음 중 ({time_str}) [이전 회의 {self.active_background_jobs}건 AI 작성 중]")
             else:
-                self.status_item.title = f"상태: 🔴 녹음 중 ({time_str})"
+                self.set_status(f"상태: 🔴 녹음 중 ({time_str})")
             time.sleep(1)
 
     def stop_recording(self):
@@ -984,11 +1065,13 @@ class RecordBriefApp(rumps.App):
                 self.summary_style,
                 self.recording_session_dir,
                 self.language,
+                self.meeting_mode,
+                self.selected_device_name,
             ),
             daemon=True
         ).start()
 
-    def process_recording_pipeline(self, was_online, sample_rate, engine, model, effort, whisper_size, summary_style, session_dir, language):
+    def process_recording_pipeline(self, was_online, sample_rate, engine, model, effort, whisper_size, summary_style, session_dir, language, meeting_mode=None, audio_device=None):
         try:
             now_dt = datetime.now()
             timestamp_str = session_dir.name
@@ -1014,7 +1097,8 @@ class RecordBriefApp(rumps.App):
 
             self.execute_transcription_and_notes(
                 audio_path, session_dir, date_display, timestamp_str,
-                engine=engine, model=model, effort=effort, whisper_size=whisper_size, summary_style=summary_style, language=language
+                engine=engine, model=model, effort=effort, whisper_size=whisper_size, summary_style=summary_style,
+                language=language, meeting_mode=meeting_mode, audio_device=audio_device
             )
 
         except Exception as e:
@@ -1076,7 +1160,8 @@ class RecordBriefApp(rumps.App):
 
             self.execute_transcription_and_notes(
                 dest_audio, session_dir, date_display, timestamp_str,
-                engine=engine, model=model, effort=effort, whisper_size=whisper_size, summary_style=summary_style, language=language
+                engine=engine, model=model, effort=effort, whisper_size=whisper_size, summary_style=summary_style,
+                language=language, meeting_mode="file", audio_device=""
             )
 
         except Exception as e:
@@ -1154,6 +1239,8 @@ class RecordBriefApp(rumps.App):
         whisper_size: Optional[str] = None,
         summary_style: Optional[str] = None,
         language: Optional[str] = None,
+        meeting_mode: Optional[str] = None,
+        audio_device: Optional[str] = None,
     ):
         engine = engine or self.selected_engine
         model = self.selected_model if model is None else model
@@ -1161,6 +1248,8 @@ class RecordBriefApp(rumps.App):
         whisper_size = whisper_size or self.whisper_size
         summary_style = summary_style or self.summary_style
         language = language or self.language
+        meeting_mode = self.meeting_mode if meeting_mode is None else meeting_mode
+        audio_device = self.selected_device_name if audio_device is None else audio_device
         report = {}
         notify("Record-Brief", "음성 전사 중", f"{speech.ENGINES[whisper_size]} · {speech.LANGUAGES[language]}")
         transcript = transcribe_audio(audio_path, whisper_size, language, report)
@@ -1179,7 +1268,7 @@ class RecordBriefApp(rumps.App):
             (session_dir / "전사_확인.md").write_text("\n".join(lines), encoding="utf-8")
         meta = dict(timestamp=timestamp_str, created_at=date_display, engine=engine, model=model,
                     reasoning_effort=effort, whisper_size=whisper_size, language=language, speech=report,
-                    meeting_mode=self.meeting_mode, style=summary_style, audio_device=self.selected_device_name,
+                    meeting_mode=meeting_mode, style=summary_style, audio_device=audio_device,
                     notes_status={"status": "skipped" if engine == "local" or not transcript else "pending"})
         if speaker_text:
             (session_dir / "녹취록_화자분리.md").write_text(

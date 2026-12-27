@@ -24,6 +24,7 @@ def fake_app(directory):
         status_item=SimpleNamespace(title=""), toggle_record_item=SimpleNamespace(title=""),
         set_menubar_title=Mock(), update_timer_loop=Mock(), process_recording_pipeline=Mock(),
         auto_copy_clipboard=False, menu_history=Mock(), build_recent_history_items=Mock(return_value=[]),
+        on_open_history_item=Mock(),
     )
 
 
@@ -57,9 +58,11 @@ def main():
             assert thread.call_args.kwargs["args"][0] is True
 
             instance.active_background_jobs = 0
+            existing_dirs = set(directory.iterdir())
             online.return_value.start.side_effect = RuntimeError("permission denied")
             app.RecordBriefApp.start_recording(instance)
             assert not instance.is_recording and instance.online_capture is None
+            assert set(directory.iterdir()) == existing_dirs  # Failed start leaves no empty folder.
             mic.assert_not_called()
 
             instance.meeting_mode = "mic"
@@ -263,6 +266,37 @@ def main():
             assert spans[0][0] == 0 and spans[-1][-1] == n
             assert all(b == c for (_, b), (c, _) in zip(spans, spans[1:]))
             assert all(0 < b-a <= 14*16000 for a,b in spans)
+
+        # Third-party script detection, 1h+ timestamps, settings persistence, meta snapshot, history filter.
+        assert speech.script("Привет мир") == "other" and speech.script("123...!?") is None
+        assert speech.script("안녕") == "ko" and speech.script("日本語") == "ja"
+        assert speech.timestamp(65) == "01:05" and speech.timestamp(3665) == "01:01:05"
+        settings_path = directory / "settings.json"
+        app.save_settings({"selected_engine": "claude", "language": "ko-en", "auto_copy_clipboard": False,
+                           "selected_engine_bad": 123, "reasoning_effort": "invalid"}, settings_path)
+        loaded = app.load_settings(settings_path)
+        assert loaded == {"selected_engine": "claude", "language": "ko-en", "auto_copy_clipboard": False}
+        settings_path.write_text("{broken", encoding="utf-8")
+        assert app.load_settings(settings_path) == {}
+        snap_dir = directory / "snap"
+        snap_dir.mkdir()
+        instance.meeting_mode, instance.selected_device_name = "mic", "Changed Mic"
+        with patch.object(app, "transcribe_audio", return_value="[00:00] ok"), \
+             patch.object(app.subprocess, "run"):
+            app.RecordBriefApp.execute_transcription_and_notes(
+                instance, src, snap_dir, "today", "snap", engine="local",
+                meeting_mode="file", audio_device="",
+            )
+        snap_meta = json.loads((snap_dir / "meta.json").read_text())
+        assert snap_meta["meeting_mode"] == "file" and snap_meta["audio_device"] == ""
+        hist_dir = directory / "hist"
+        (hist_dir / "2026-01-02_ok").mkdir(parents=True)
+        (hist_dir / "2026-01-02_ok" / "녹취록.md").write_text("ok", encoding="utf-8")
+        (hist_dir / "2026-01-03_empty").mkdir()
+        with patch.object(app, "OUTPUTS_DIR", hist_dir):
+            history_names = [it.folder_path.name for it in app.RecordBriefApp.build_recent_history_items(instance)
+                             if hasattr(it, "folder_path")]
+        assert history_names == ["2026-01-02_ok"]
     root = Path(__file__).resolve().parent
     (root / "work").mkdir(exist_ok=True)
     native_test = root / "work" / "test-capture"

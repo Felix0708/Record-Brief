@@ -82,7 +82,8 @@ def quiet_cut(levels, start, limit, frame):
 
 def timestamp(seconds):
     minutes, seconds = divmod(int(seconds), 60)
-    return f"{minutes:02}:{seconds:02}"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02}" if hours else f"{minutes:02}:{seconds:02}"
 
 
 def acoustic_turns(audio):
@@ -148,6 +149,7 @@ def transcript_lines(start, end, text, words, turns):
 def script(text):
     counts = {key: len(re.findall(pat, text)) for key, pat in
               [('ko', '[가-힣]'), ('ja', '[ぁ-ゟァ-ヿ一-鿿]'), ('en', '[A-Za-z]')]}
+    counts['other'] = sum(c.isalpha() for c in re.sub(r'[가-힣ぁ-ゟァ-ヿ一-鿿A-Za-z]', '', text))
     return max(counts, key=counts.get) if max(counts.values()) else None
 
 
